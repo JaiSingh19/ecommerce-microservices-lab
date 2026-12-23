@@ -9,7 +9,11 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.server.ResponseStatusException;
 @RestController
 @RequestMapping("/orders")
 public class OrderController {
@@ -30,6 +34,8 @@ public class OrderController {
 }
 @Service
 class OrderWorkflow {
+ private static final int PAYMENT_RETRIES = 3;
+ private static final long PAYMENT_RETRY_DELAY_MILLIS = 1000L;
  private final OrderRepository repository;
  private final RestTemplate restTemplate;
  private final KafkaTemplate<String,String> kafka;
@@ -57,8 +63,7 @@ class OrderWorkflow {
    paymentHeaders.setAccept(java.util.Collections.singletonList(MediaType.APPLICATION_JSON));
    HttpEntity<PaymentRequest> paymentRequest = new HttpEntity<>(
     new PaymentRequest("Order-"+order.getId(), "CREATED"), paymentHeaders);
-   restTemplate.exchange("http://payment-service/payments", HttpMethod.POST,
-    paymentRequest, String.class);
+   requestPaymentWithRetries(paymentRequest);
    order.setStatus("CONFIRMED");
    repository.save(order);
    kafka.send("order-events","ORDER_CONFIRMED:"+order.getId()+":"+userId);
@@ -67,7 +72,29 @@ class OrderWorkflow {
    // Compensation/status update. A production Saga needs durable state and real refund logic.
    order.setStatus("PAYMENT_FAILED");
    repository.save(order);
+   kafka.send("order-events","ORDER_PAYMENT_FAILED:"+order.getId()+":"+userId);
    throw ex;
+  }
+ }
+ private void requestPaymentWithRetries(HttpEntity<PaymentRequest> paymentRequest) {
+  for (int retry = 0; ; retry++) {
+   try {
+    restTemplate.exchange("http://payment-service/payments", HttpMethod.POST,
+     paymentRequest, String.class);
+    return;
+   } catch (ResourceAccessException | HttpServerErrorException exception) {
+    if (retry >= PAYMENT_RETRIES) {
+     throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+      "Payment service is still unavailable after 3 retries. Please try again later.", exception);
+    }
+    try {
+     Thread.sleep(PAYMENT_RETRY_DELAY_MILLIS);
+    } catch (InterruptedException interrupted) {
+     Thread.currentThread().interrupt();
+     throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+      "Payment service request was interrupted. Please try again later.", interrupted);
+    }
+   }
   }
  }
  public java.util.List<Order> all(Long userId){return repository.findAllByUserId(userId);}

@@ -24,12 +24,16 @@ public class NotificationController {
   @KafkaListener(topics="order-events", groupId="notification-service")
   public void onOrderEvent(String event) {
    String[] parts = event.split(":", -1);
-   if (parts.length != 3 || !"ORDER_CONFIRMED".equals(parts[0])) {
+   if (parts.length != 3
+       || (!"ORDER_CONFIRMED".equals(parts[0]) && !"ORDER_PAYMENT_FAILED".equals(parts[0]))) {
     System.err.println("Ignoring malformed order event: " + event);
     return;
    }
    try {
-    store.add(Long.valueOf(parts[2]), "Order #" + parts[1] + " confirmed");
+    String message = "ORDER_CONFIRMED".equals(parts[0])
+     ? "Order #" + parts[1] + " confirmed"
+     : "Payment failed for order #" + parts[1] + ". Please try again later.";
+    store.add(Long.valueOf(parts[2]), message);
    } catch (NumberFormatException exception) {
     System.err.println("Ignoring order event with invalid user id: " + event);
    }

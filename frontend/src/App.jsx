@@ -166,6 +166,7 @@ function Dashboard({ user, onSignOut }) {
       await loadNotifications();
     } catch (requestError) {
       setError(requestError.message);
+      await Promise.all([loadOrders(), loadNotifications()]);
     } finally {
       setSubmitting(false);
     }
